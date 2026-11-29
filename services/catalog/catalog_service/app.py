@@ -44,7 +44,7 @@ def _view(product) -> dict:
 def create_app(database_path: str, bus: EventBus) -> FastAPI:
     db = CatalogDb(database_path)
 
-    async def publish_low(product_id: str) -> None:
+    async def publish_low(product_id: str, correlation_id=None) -> None:
         product = db.get_product(product_id)
         await bus.publish(
             new_event(
@@ -55,6 +55,7 @@ def create_app(database_path: str, bus: EventBus) -> FastAPI:
                     threshold=product["low_stock_threshold"],
                 ),
                 PRODUCER,
+                correlation_id,
             )
         )
 
@@ -62,13 +63,15 @@ def create_app(database_path: str, bus: EventBus) -> FastAPI:
         if not db.mark_processed(str(event.event_id)):
             return
         order = decode(event, OrderCreated)
-        reserved = db.reserve_stock([(item.product_id, item.quantity) for item in order.items])
+        crossed = db.reserve_stock([(item.product_id, item.quantity) for item in order.items])
         result = (
             StockReserved(order_id=order.order_id)
-            if reserved
+            if crossed is not None
             else StockRejected(order_id=order.order_id, reason="estoque insuficiente")
         )
         await bus.publish(new_event(result, PRODUCER, event.correlation_id))
+        for product_id in crossed or []:
+            await publish_low(product_id, event.correlation_id)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

@@ -122,8 +122,11 @@ class CatalogDb:
                 )
         return self.get_product(product_id)
 
-    def reserve_stock(self, items: list[tuple[str, int]]) -> bool:
-        """Reserva todos os itens ou nenhum."""
+    def reserve_stock(self, items: list[tuple[str, int]]) -> list[str] | None:
+        """Reserva todos os itens ou nenhum.
+
+        Retorna None se rejeitada; senão, os produtos que cruzaram para estoque baixo.
+        """
         with self.conn:
             for product_id, quantity in items:
                 updated = self.conn.execute(
@@ -132,10 +135,12 @@ class CatalogDb:
                 )
                 if updated.rowcount == 0:
                     self.conn.rollback()
-                    return False
-        for product_id, _ in items:
-            self.refresh_low_stock(product_id)
-        return True
+                    return None
+        crossed: list[str] = []
+        for product_id in dict.fromkeys(product_id for product_id, _ in items):
+            if self.refresh_low_stock(product_id):
+                crossed.append(product_id)
+        return crossed
 
     def mark_processed(self, event_id: str) -> bool:
         """Retorna False se o evento já foi processado."""

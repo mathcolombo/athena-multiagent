@@ -369,3 +369,150 @@ def test_product_without_threshold_never_warns():
         client.patch(f"/products/{created['id']}", json={"stock": 0})
 
     assert _lows(bus) == []
+
+
+# ---- CAT-FEAT-01 / T4: aviso stock.low na reserva de pedido ----
+
+
+def _order(order_id, items):
+    return OrderCreated(
+        order_id=order_id,
+        cart_id=f"cart-{order_id}",
+        customer_id="c-1",
+        items=[
+            LineItem(product_id=product_id, quantity=quantity, unit_price_cents=1000)
+            for product_id, quantity in items
+        ],
+        total_cents=1000 * sum(quantity for _, quantity in items),
+    )
+
+
+def _deliver(bus, order, correlation_id=None):
+    event = new_event(order, "orders", correlation_id)
+    asyncio.run(bus.deliver(event))
+    return event
+
+
+def test_order_reservation_crossing_threshold_publishes_reserved_and_low():
+    """Cenário: Reserva de pedido cruza o limite para baixo."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, name="Monitor", stock=10, low_stock_threshold=5)
+        origin = _deliver(bus, _order("o-1", [(created["id"], 6)]))
+        fetched = client.get(f"/products/{created['id']}").json()
+
+    assert fetched["stock"] == 4
+    assert fetched["low_stock"] is True
+    reserved = [e for e in bus.published if e.event_type == "stock.reserved"]
+    assert len(reserved) == 1
+    assert reserved[0].payload["order_id"] == "o-1"
+    lows = _lows(bus)
+    assert len(lows) == 1
+    assert lows[0].payload["product_id"] == created["id"]
+    assert lows[0].payload["name"] == "Monitor"
+    assert lows[0].payload["stock"] == 4
+    assert lows[0].payload["threshold"] == 5
+    assert lows[0].correlation_id == origin.correlation_id
+    assert reserved[0].correlation_id == origin.correlation_id
+
+
+def test_order_reservation_publishes_one_low_per_crossed_product_only():
+    """Cenário: Reserva de pedido cruza o limite para baixo (vários produtos)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        a = _new(client, name="A", stock=10, low_stock_threshold=5)
+        b = _new(client, name="B", stock=10, low_stock_threshold=5)
+        c = _new(client, name="C sem limite", stock=10)
+        _deliver(bus, _order("o-2", [(a["id"], 6), (b["id"], 2), (c["id"], 9)]))
+
+    assert [e.payload["product_id"] for e in _lows(bus)] == [a["id"]]
+
+
+def test_order_reservation_not_crossing_threshold_does_not_warn():
+    """Cenário: Reserva de pedido que termina no limite não avisa."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=10, low_stock_threshold=5)
+        _deliver(bus, _order("o-3", [(created["id"], 5)]))
+        fetched = client.get(f"/products/{created['id']}").json()
+
+    assert fetched["stock"] == 5
+    assert fetched["low_stock"] is False
+    assert "stock.reserved" in _types(bus)
+    assert _lows(bus) == []
+
+
+@pytest.mark.parametrize("initial_stock", [3, 10])
+def test_rejected_reservation_does_not_warn_or_change_stock(initial_stock):
+    """Cenário: Reserva rejeitada não avisa (produto normal ou já baixo)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=initial_stock, low_stock_threshold=5)
+        lows_before = len(_lows(bus))
+        _deliver(bus, _order("o-4", [(created["id"], initial_stock + 1)]))
+        fetched = client.get(f"/products/{created['id']}").json()
+
+    assert fetched["stock"] == initial_stock
+    assert "stock.rejected" in _types(bus)
+    assert "stock.reserved" not in _types(bus)
+    assert len(_lows(bus)) == lows_before
+
+
+def test_partially_failing_order_rejects_all_and_warns_nobody():
+    """Cenário: Reserva rejeitada não avisa (tudo ou nada com vários itens)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        a = _new(client, name="A", stock=10, low_stock_threshold=5)
+        b = _new(client, name="B", stock=1, low_stock_threshold=5)
+        lows_before = len(_lows(bus))
+        _deliver(bus, _order("o-5", [(a["id"], 8), (b["id"], 2)]))
+        stock_a = client.get(f"/products/{a['id']}").json()["stock"]
+
+    assert stock_a == 10
+    assert "stock.rejected" in _types(bus)
+    assert len(_lows(bus)) == lows_before
+
+
+def test_redelivered_order_created_does_not_duplicate_reservation_or_warning():
+    """Cenário: Reentrega do mesmo order.created não duplica o aviso."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=10, low_stock_threshold=5)
+        event = _deliver(bus, _order("o-6", [(created["id"], 6)]))
+        published_after_first = len(bus.published)
+        asyncio.run(bus.deliver(event))
+        asyncio.run(bus.deliver(event))
+        fetched = client.get(f"/products/{created['id']}").json()
+
+    assert len(bus.published) == published_after_first
+    assert len(_lows(bus)) == 1
+    assert _types(bus).count("stock.reserved") == 1
+    assert fetched["stock"] == 4
+
+
+def test_reservation_while_already_low_does_not_warn_again():
+    """Cenário: Sem repetição enquanto continua baixo (reserva)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=10, low_stock_threshold=5)
+        client.patch(f"/products/{created['id']}", json={"stock": 4})
+        assert len(_lows(bus)) == 1
+        _deliver(bus, _order("o-7", [(created["id"], 2)]))
+        fetched = client.get(f"/products/{created['id']}").json()
+
+    assert fetched["stock"] == 2
+    assert fetched["low_stock"] is True
+    assert _types(bus).count("stock.reserved") == 1
+    assert len(_lows(bus)) == 1
+
+
+def test_restock_after_reservation_warning_allows_new_crossing_by_reservation():
+    """Cenário: Sem repetição enquanto continua baixo / reposição volta a avisar."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=10, low_stock_threshold=5)
+        _deliver(bus, _order("o-8", [(created["id"], 6)]))
+        client.patch(f"/products/{created['id']}", json={"stock": 10})
+        _deliver(bus, _order("o-9", [(created["id"], 6)]))
+
+    assert len(_lows(bus)) == 2
