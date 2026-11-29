@@ -237,3 +237,135 @@ def test_existing_database_is_migrated(tmp_path):
 
     with TestClient(create_app(path, InMemoryBus())) as client:
         assert client.get("/products/p1").json()["low_stock_threshold"] == 5
+
+
+# ---- CAT-FEAT-01 / T3: aviso stock.low em cadastro, alteração manual e limite ----
+
+
+def _lows(bus):
+    return [event for event in bus.published if event.event_type == "stock.low"]
+
+
+def test_create_already_below_threshold_publishes_stock_low():
+    """Cenário: Cadastrar produto já abaixo do limite."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, name="Cabo", stock=2, low_stock_threshold=5)
+
+    assert created["low_stock"] is True
+    lows = _lows(bus)
+    assert len(lows) == 1
+    assert lows[0].payload["product_id"] == created["id"]
+    assert lows[0].payload["name"] == "Cabo"
+    assert lows[0].payload["stock"] == 2
+    assert lows[0].payload["threshold"] == 5
+
+
+def test_manual_stock_drop_crossing_threshold_publishes_stock_low():
+    """Cenário: Alteração manual cruza o limite para baixo."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, name="Fone", stock=10, low_stock_threshold=5)
+        assert _lows(bus) == []
+        response = client.patch(f"/products/{created['id']}", json={"stock": 4})
+
+    assert response.json()["low_stock"] is True
+    lows = _lows(bus)
+    assert len(lows) == 1
+    assert lows[0].payload["product_id"] == created["id"]
+    assert lows[0].payload["name"] == "Fone"
+    assert lows[0].payload["stock"] == 4
+    assert lows[0].payload["threshold"] == 5
+
+
+def test_stock_equal_to_threshold_is_not_low():
+    """Cenário: Estoque igual ao limite não é baixo."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=10, low_stock_threshold=5)
+        response = client.patch(f"/products/{created['id']}", json={"stock": 5})
+
+    assert response.json()["low_stock"] is False
+    assert _lows(bus) == []
+
+
+def test_no_repeat_warning_while_stock_stays_low():
+    """Cenário: Sem repetição enquanto continua baixo."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=10, low_stock_threshold=5)
+        client.patch(f"/products/{created['id']}", json={"stock": 4})
+        client.patch(f"/products/{created['id']}", json={"stock": 2})
+        client.patch(f"/products/{created['id']}", json={"stock": 0})
+        fetched = client.get(f"/products/{created['id']}").json()
+
+    assert len(_lows(bus)) == 1
+    assert fetched["low_stock"] is True
+
+
+def test_restock_then_new_crossing_warns_again():
+    """Cenário: Reposição e novo cruzamento voltam a avisar."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=4, low_stock_threshold=5)
+        assert len(_lows(bus)) == 1
+        restocked = client.patch(f"/products/{created['id']}", json={"stock": 5}).json()
+        assert restocked["low_stock"] is False
+        assert len(_lows(bus)) == 1
+        dropped = client.patch(f"/products/{created['id']}", json={"stock": 3}).json()
+
+    assert dropped["low_stock"] is True
+    lows = _lows(bus)
+    assert len(lows) == 2
+    assert lows[1].payload["stock"] == 3
+
+
+def test_threshold_above_current_stock_publishes_stock_low():
+    """Cenário: Limite maior que o estoque atual gera aviso."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, name="Hub", stock=3)
+        assert _lows(bus) == []
+        response = client.patch(f"/products/{created['id']}", json={"low_stock_threshold": 5})
+
+    assert response.json()["low_stock"] is True
+    lows = _lows(bus)
+    assert len(lows) == 1
+    assert lows[0].payload["product_id"] == created["id"]
+    assert lows[0].payload["stock"] == 3
+    assert lows[0].payload["threshold"] == 5
+
+
+def test_changing_threshold_without_changing_situation_does_not_warn():
+    """Cenário: Alterar limite sem mudar a situação."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=3, low_stock_threshold=5)
+        assert len(_lows(bus)) == 1
+        response = client.patch(f"/products/{created['id']}", json={"low_stock_threshold": 8})
+
+    assert response.json()["low_stock"] is True
+    assert response.json()["low_stock_threshold"] == 8
+    assert len(_lows(bus)) == 1
+
+
+def test_lowering_threshold_below_stock_clears_flag_without_warning():
+    """Cenário: Alterar limite para baixo do estoque."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=3, low_stock_threshold=5)
+        response = client.patch(f"/products/{created['id']}", json={"low_stock_threshold": 2})
+
+    assert response.json()["low_stock"] is False
+    assert len(_lows(bus)) == 1  # apenas o aviso do cadastro
+
+
+def test_product_without_threshold_never_warns():
+    """Regra: produto sem limite nunca avisa (alteração manual até zero)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        created = _new(client, stock=10)
+        client.patch(f"/products/{created['id']}", json={"stock": 1})
+        client.patch(f"/products/{created['id']}", json={"stock": 0})
+
+    assert _lows(bus) == []

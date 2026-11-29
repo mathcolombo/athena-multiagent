@@ -61,10 +61,30 @@ class CatalogDb:
                     price_cents,
                     stock,
                     low_stock_threshold,
-                    int(low_stock_threshold is not None and stock < low_stock_threshold),
+                    0,
                 ),
             )
         return self.get_product(product_id)
+
+    def refresh_low_stock(self, product_id: str) -> bool:
+        """Única decisão de estoque baixo: recalcula e grava o flag do produto.
+
+        Retorna True somente na transição normal→baixo (a que deve gerar aviso).
+        """
+        with self.conn:
+            row = self.conn.execute(
+                "SELECT stock, low_stock_threshold, low_stock FROM products WHERE id = ?",
+                (product_id,),
+            ).fetchone()
+            if row is None:
+                return False
+            threshold = row["low_stock_threshold"]
+            is_low = threshold is not None and row["stock"] < threshold
+            if is_low != bool(row["low_stock"]):
+                self.conn.execute(
+                    "UPDATE products SET low_stock = ? WHERE id = ?", (int(is_low), product_id)
+                )
+        return is_low and not row["low_stock"]
 
     def get_product(self, product_id: str) -> sqlite3.Row | None:
         return self.conn.execute(
@@ -100,7 +120,6 @@ class CatalogDb:
                     "UPDATE products SET low_stock_threshold = ? WHERE id = ?",
                     (low_stock_threshold, product_id),
                 )
-            self.conn.execute(_REFRESH_FLAG_SQL + " WHERE id = ?", (product_id,))
         return self.get_product(product_id)
 
     def reserve_stock(self, items: list[tuple[str, int]]) -> bool:
@@ -114,7 +133,8 @@ class CatalogDb:
                 if updated.rowcount == 0:
                     self.conn.rollback()
                     return False
-                self.conn.execute(_REFRESH_FLAG_SQL + " WHERE id = ?", (product_id,))
+        for product_id, _ in items:
+            self.refresh_low_stock(product_id)
         return True
 
     def mark_processed(self, event_id: str) -> bool:

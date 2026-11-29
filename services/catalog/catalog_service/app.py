@@ -9,6 +9,7 @@ from skynet_events import (
     OrderCreated,
     ProductCreated,
     ProductPriceChanged,
+    StockLow,
     StockRejected,
     StockReserved,
     decode,
@@ -42,6 +43,20 @@ def _view(product) -> dict:
 
 def create_app(database_path: str, bus: EventBus) -> FastAPI:
     db = CatalogDb(database_path)
+
+    async def publish_low(product_id: str) -> None:
+        product = db.get_product(product_id)
+        await bus.publish(
+            new_event(
+                StockLow(
+                    product_id=product_id,
+                    name=product["name"],
+                    stock=product["stock"],
+                    threshold=product["low_stock_threshold"],
+                ),
+                PRODUCER,
+            )
+        )
 
     async def on_order_created(event: EventEnvelope) -> None:
         if not db.mark_processed(str(event.event_id)):
@@ -83,7 +98,9 @@ def create_app(database_path: str, bus: EventBus) -> FastAPI:
                 PRODUCER,
             )
         )
-        return _view(product)
+        if db.refresh_low_stock(product["id"]):
+            await publish_low(product["id"])
+        return _view(db.get_product(product["id"]))
 
     @app.get("/products")
     async def list_products() -> list[dict]:
@@ -121,6 +138,8 @@ def create_app(database_path: str, bus: EventBus) -> FastAPI:
                     PRODUCER,
                 )
             )
-        return _view(product)
+        if db.refresh_low_stock(product_id):
+            await publish_low(product_id)
+        return _view(db.get_product(product_id))
 
     return app
