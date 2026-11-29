@@ -19,6 +19,7 @@
       <input name="name" placeholder="Nome" required>
       <input name="price" class="money" placeholder="Preço (R$)" inputmode="decimal" required>
       <input name="stock" class="qty" placeholder="Estoque" inputmode="numeric" required>
+      <input name="threshold" class="qty" placeholder="Limite" inputmode="numeric">
       <button>Cadastrar</button>
     </form>
     <table>
@@ -51,6 +52,7 @@
   </section>
 </main>
 <div id="toast" role="status"></div>
+<div id="low-stock-toasts" role="status" aria-live="polite"></div>
 
 <script type="module" src="app.js"></script>
 </body>

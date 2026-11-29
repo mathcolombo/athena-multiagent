@@ -1,11 +1,17 @@
 import {
   CART_OPEN,
+  LOW_STOCK_TOAST_MS,
   errorMessage,
   formatMoney as money,
+  limitToasts,
+  lowStockMessage,
+  lowStockState,
+  newlyLowProducts,
   nextQuantity,
   orderStatusClass,
   parseMoneyToCents,
   parseQuantity,
+  parseThreshold,
   requestInit,
   shortId,
 } from "./lib.js";
@@ -24,6 +30,27 @@ function toast(message) {
   clearTimeout(toast.timer);
   toast.timer = setTimeout(() => (el.style.display = "none"), 4000);
 }
+
+function lowStockToast(message) {
+  const box = $("low-stock-toasts");
+  const el = document.createElement("div");
+  el.className = "low-stock-toast";
+  const text = document.createElement("span");
+  text.textContent = message;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "Fechar aviso");
+  const dismiss = () => { clearTimeout(timer); el.remove(); };
+  const timer = setTimeout(dismiss, LOW_STOCK_TOAST_MS);
+  close.addEventListener("click", dismiss);
+  el.append(text, close);
+  box.append(el);
+  const keep = limitToasts([...box.children]);
+  for (const old of [...box.children]) if (!keep.includes(old)) old.querySelector("button").click();
+}
+
+let lowState = null; // referência de estoque baixo; null até a primeira carga
 
 async function api(service, path, { method = "GET", body } = {}) {
   const response = await fetch(`/api/${service}${path}`, requestInit(method, body));
@@ -50,16 +77,23 @@ function button(label, onClick, ghost = true) {
 async function loadProducts() {
   const products = await api("catalog", "/products");
   const body = $("products");
+  for (const product of newlyLowProducts(lowState, products)) lowStockToast(lowStockMessage(product));
+  lowState = lowStockState(products);
   body.replaceChildren();
   for (const product of products) {
     const row = document.createElement("tr");
-    row.append(cell(product.name), cell(money(product.price_cents), "num"), cell(product.stock, "num"));
+    row.append(
+      cell(product.name),
+      cell(money(product.price_cents), "num"),
+      cell(product.stock, product.low_stock ? "num low-stock" : "num"),
+    );
     const actions = document.createElement("td");
     actions.className = "row-actions";
     actions.append(
       button("Adicionar", () => addToCart(product.id)),
       button("Alterar preço", () => changePrice(product)),
       button("Estoque", () => changeStock(product)),
+      button("Limite", () => changeThreshold(product)),
     );
     row.append(actions);
     body.append(row);
@@ -151,6 +185,20 @@ async function changeStock(product) {
   } catch (error) { toast(error.message); }
 }
 
+async function changeThreshold(product) {
+  const answer = prompt(
+    `Novo limite de estoque baixo de ${product.name} (vazio remove o limite)`,
+    product.low_stock_threshold ?? "",
+  );
+  if (answer === null) return;
+  const threshold = parseThreshold(answer);
+  if (Number.isNaN(threshold)) return toast("Limite inválido. Use um inteiro maior ou igual a zero, ou deixe vazio.");
+  try {
+    await api("catalog", `/products/${product.id}`, { method: "PATCH", body: { low_stock_threshold: threshold } });
+    await loadProducts();
+  } catch (error) { toast(error.message); }
+}
+
 async function refresh() {
   await Promise.all([loadProducts(), loadCart(), loadOrders()]).catch(error => toast(error.message));
 }
@@ -160,11 +208,13 @@ $("product-form").addEventListener("submit", async event => {
   const form = new FormData(event.target);
   const priceCents = parseMoneyToCents(form.get("price"));
   const stock = parseQuantity(form.get("stock"));
+  const threshold = parseThreshold(form.get("threshold"));
   if (Number.isNaN(priceCents) || Number.isNaN(stock)) return toast("Informe preço (ex.: 149,90) e estoque inteiro.");
+  if (Number.isNaN(threshold)) return toast("Limite inválido. Use um inteiro maior ou igual a zero, ou deixe vazio.");
   try {
     await api("catalog", "/products", {
       method: "POST",
-      body: { name: form.get("name"), price_cents: priceCents, stock },
+      body: { name: form.get("name"), price_cents: priceCents, stock, low_stock_threshold: threshold },
     });
     event.target.reset();
     await loadProducts();
