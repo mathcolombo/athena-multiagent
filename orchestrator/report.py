@@ -76,6 +76,10 @@ def _render(runs: list[RunSummary]) -> str:
         "",
         "Gerado por `python -m orchestrator report` a partir de `pilot/traces/*.jsonl`. Ensaios ficam fora.",
         "",
+        "Custo: valor calculado pelo Claude Agent SDK a partir dos tokens e do preço de tabela da API. Execuções "
+        "feitas com chave da API correspondem ao valor cobrado; execuções feitas com o login do Claude Code "
+        "(assinatura) não são cobradas em dinheiro, e o valor representa o custo equivalente em API.",
+        "",
         "## Métricas por execução",
         "",
         "| Demanda | Ciclo | Tasks | Status | Tempo total (h) | Agentes (min) | Humano (min) | Custo (US$) | Intervenções | Reprovações | Edições | Falhas de CI | Cobertura antes → depois |",

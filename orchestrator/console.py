@@ -1,3 +1,4 @@
+import re
 import sys
 from datetime import datetime
 from typing import Any, TextIO
@@ -12,10 +13,13 @@ def one_line(text: Any, width: int = MAX_WIDTH) -> str:
     return flat if len(flat) <= width else flat[: width - 1] + "…"
 
 
+WORKTREE_PREFIX = re.compile(r"\S*/\.pilot-worktrees/[^/\s]+/")
+
+
 def tool_summary(tool: str, tool_input: dict) -> str:
     for key in ("command", "file_path", "pattern", "path"):
         if tool_input.get(key):
-            return f"{tool} {tool_input[key]}"
+            return f"{tool} {WORKTREE_PREFIX.sub('', str(tool_input[key]))}"
     return tool
 
 

@@ -31,3 +31,15 @@ def test_silent_events_are_not_printed(tmp_path):
     trace.emit("tool_call", agent="codigo", tool="Read", input={"file_path": ".env"}, allowed=False)
 
     assert output.getvalue() == ""
+
+
+def test_worktree_prefix_is_hidden_in_tool_paths(tmp_path):
+    output = io.StringIO()
+    trace = Trace(tmp_path / "t.jsonl", "r1", listener=ConsoleLog(output))
+
+    trace.emit(
+        "tool_call", agent="codigo", tool="Read", allowed=True,
+        input={"file_path": "/home/u/repo/.pilot-worktrees/20261130T214136-ord-feat-01/libs/events/x.py"},
+    )
+
+    assert output.getvalue().rstrip().endswith("[codigo] → Read libs/events/x.py")
