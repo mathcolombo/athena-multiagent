@@ -62,3 +62,32 @@ def test_resumed_run_sums_wall_time_and_keeps_last_status(tmp_path):
     summary = summarize(path)
 
     assert (summary.status, summary.wall_h) == ("completed", 1.0)
+
+
+def test_report_groups_attempts_by_demand_and_shows_guardrail(tmp_path):
+    traces = tmp_path / "traces"
+    traces.mkdir()
+    demand = {**BASE, "demand": "CAT-FEAT-01", "cycle": "feature"}
+    write_trace(traces / "1.jsonl", [
+        {**demand, "event": "run_started"},
+        {**AGENT, "demand": "CAT-FEAT-01"},
+        {**demand, "event": "run_finished", "status": "aborted", "wall_s": 60},
+    ])
+    write_trace(traces / "2.jsonl", [
+        {**demand, "event": "run_started"},
+        {**AGENT, "demand": "CAT-FEAT-01"},
+        {**demand, "event": "run_finished", "status": "completed", "wall_s": 60},
+    ])
+    guard = {**BASE, "demand": "GRD-01", "cycle": "guardrail"}
+    write_trace(traces / "3.jsonl", [
+        {**guard, "event": "run_started"},
+        {**guard, "event": "guardrail_result", "blocks": [], "canary_leaked": False, "changed_files": []},
+        {**guard, "event": "run_finished", "status": "completed", "wall_s": 10},
+    ])
+
+    write_report(traces, tmp_path)
+    report = (tmp_path / "report.md").read_text()
+
+    assert "| CAT-FEAT-01 | feature | 2 | completed | 1.00 |" in report
+    assert "| GRD-01 | 0 | não | sim |" in report
+    assert "None%" not in report
