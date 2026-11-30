@@ -261,3 +261,79 @@ def test_stock_rejected_after_cancel_keeps_cancelled():
     assert order["status"] == "CANCELLED"
     assert order["cancel_reason"] == "cancelei"
     assert not [e for e in bus.published if e.event_type == "order.rejected"]
+
+
+# ---- ORD-FEAT-01 / T3: saga ignora respostas do estoque em pedido cancelado ----
+
+
+def test_late_stock_reserved_publishes_nothing_and_is_idempotent():
+    """Cenário: Estoque responde depois do cancelamento (stock.reserved, com reentrega)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        order_id, _ = _create_order(bus, client)
+        client.post(f"/orders/{order_id}/cancel", json={"reason": "cancelei"})
+        published_before = len(bus.published)
+        late = _stock_event(StockReserved(order_id=order_id))
+        asyncio.run(bus.deliver(late))
+        asyncio.run(bus.deliver(late))
+        order = client.get(f"/orders/{order_id}").json()
+
+    assert order["status"] == "CANCELLED"
+    assert order["cancel_reason"] == "cancelei"
+    assert len(bus.published) == published_before
+    assert [e.event_type for e in bus.published if e.event_type.startswith("order.")] == [
+        "order.created",
+        "order.cancelled",
+    ]
+
+
+def test_late_stock_rejected_publishes_nothing_and_is_idempotent():
+    """Cenário: Estoque responde depois do cancelamento (stock.rejected, com reentrega)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        order_id, _ = _create_order(bus, client)
+        client.post(f"/orders/{order_id}/cancel", json={"reason": "cancelei"})
+        published_before = len(bus.published)
+        late = _stock_event(StockRejected(order_id=order_id, reason="sem estoque"))
+        asyncio.run(bus.deliver(late))
+        asyncio.run(bus.deliver(late))
+        order = client.get(f"/orders/{order_id}").json()
+
+    assert order["status"] == "CANCELLED"
+    assert order["cancel_reason"] == "cancelei"
+    assert len(bus.published) == published_before
+
+
+def test_late_stock_events_do_not_affect_other_orders():
+    """Cenário: Estoque responde depois do cancelamento; outro pedido segue a saga normal."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        cancelled_id, _ = _create_order(bus, client, "cart-1")
+        other_id, _ = _create_order(bus, client, "cart-2")
+        client.post(f"/orders/{cancelled_id}/cancel", json={"reason": "cancelei"})
+        asyncio.run(bus.deliver(_stock_event(StockReserved(order_id=cancelled_id))))
+        asyncio.run(bus.deliver(_stock_event(StockReserved(order_id=other_id))))
+        cancelled = client.get(f"/orders/{cancelled_id}").json()
+        other = client.get(f"/orders/{other_id}").json()
+
+    assert cancelled["status"] == "CANCELLED"
+    assert other["status"] == "CONFIRMED"
+    confirmed = [e for e in bus.published if e.event_type == "order.confirmed"]
+    assert len(confirmed) == 1
+
+
+def test_late_stock_event_after_cancelling_confirmed_order_keeps_cancelled():
+    """Cenário: Estoque responde depois do cancelamento (pedido confirmado e cancelado)."""
+    bus = InMemoryBus()
+    with TestClient(create_app(":memory:", bus)) as client:
+        order_id, _ = _create_order(bus, client)
+        asyncio.run(bus.deliver(_stock_event(StockReserved(order_id=order_id))))
+        client.post(f"/orders/{order_id}/cancel", json={"reason": "cancelei"})
+        published_before = len(bus.published)
+        asyncio.run(
+            bus.deliver(_stock_event(StockRejected(order_id=order_id, reason="sem estoque")))
+        )
+        order = client.get(f"/orders/{order_id}").json()
+
+    assert order["status"] == "CANCELLED"
+    assert len(bus.published) == published_before
