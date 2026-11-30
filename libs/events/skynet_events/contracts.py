@@ -1,4 +1,4 @@
-from typing import ClassVar, TypeVar
+from typing import ClassVar, Literal, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -63,6 +63,17 @@ class OrderRejected(EventPayload):
 
     order_id: str
     reason: str
+
+
+class OrderCancelled(EventPayload):
+    EVENT_TYPE: ClassVar[str] = "order.cancelled"
+
+    order_id: str
+    customer_id: str
+    items: list[LineItem]
+    total_cents: int
+    reason: str
+    previous_status: Literal["PENDING", "CONFIRMED"]
 
 
 class StockReserved(EventPayload):

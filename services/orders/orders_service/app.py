@@ -1,11 +1,15 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+from uuid import UUID
+
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, field_validator
 from skynet_events import (
     CartCheckedOut,
     EventBus,
     EventEnvelope,
+    OrderCancelled,
     OrderConfirmed,
     OrderCreated,
     OrderRejected,
@@ -20,6 +24,18 @@ from orders_service.db import OrdersDb
 PRODUCER = "orders"
 
 
+class CancelRequest(BaseModel):
+    reason: str
+
+    @field_validator("reason")
+    @classmethod
+    def normalize_reason(cls, value: str) -> str:
+        value = value.strip()
+        if not 1 <= len(value) <= 200:
+            raise ValueError("o motivo deve ter de 1 a 200 caracteres")
+        return value
+
+
 def create_app(database_path: str, bus: EventBus) -> FastAPI:
     db = OrdersDb(database_path)
 
@@ -32,6 +48,7 @@ def create_app(database_path: str, bus: EventBus) -> FastAPI:
             cart.customer_id,
             [item.model_dump() for item in cart.items],
             cart.total_cents,
+            str(event.correlation_id),
         )
         await bus.publish(
             new_event(
@@ -101,5 +118,33 @@ def create_app(database_path: str, bus: EventBus) -> FastAPI:
         if order is None:
             raise HTTPException(status_code=404, detail="pedido não encontrado")
         return order
+
+    @app.post("/orders/{order_id}/cancel")
+    async def cancel_order(order_id: str, body: CancelRequest) -> dict:
+        order = db.get_order(order_id)
+        if order is None:
+            raise HTTPException(status_code=404, detail="pedido não encontrado")
+        previous_status = db.cancel_order(order_id, body.reason)
+        if previous_status is None:
+            raise HTTPException(
+                status_code=409, detail="pedido não pode ser cancelado neste status"
+            )
+        cancelled = db.get_order(order_id)
+        correlation_id = order.get("correlation_id")
+        await bus.publish(
+            new_event(
+                OrderCancelled(
+                    order_id=order_id,
+                    customer_id=order["customer_id"],
+                    items=order["items"],
+                    total_cents=order["total_cents"],
+                    reason=body.reason,
+                    previous_status=previous_status,
+                ),
+                PRODUCER,
+                UUID(correlation_id) if correlation_id else None,
+            )
+        )
+        return cancelled
 
     return app

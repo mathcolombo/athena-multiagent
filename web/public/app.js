@@ -1,6 +1,9 @@
 import {
   CART_OPEN,
   LOW_STOCK_TOAST_MS,
+  cancelPrompt,
+  canCancelOrder,
+  orderReason,
   errorMessage,
   formatMoney as money,
   limitToasts,
@@ -140,7 +143,12 @@ async function loadOrders() {
   for (const order of orders) {
     const row = document.createElement("tr");
     row.append(cell(shortId(order.id)), cell(order.status, orderStatusClass(order.status)), cell(money(order.total_cents), "num"));
-    if (order.rejection_reason) row.title = order.rejection_reason;
+    const reason = orderReason(order);
+    if (reason) row.title = reason;
+    const actions = document.createElement("td");
+    actions.className = "row-actions";
+    if (canCancelOrder(order.status)) actions.append(button("Cancelar", () => cancelOrder(order)));
+    row.append(actions);
     body.append(row);
   }
   if (!orders.length) body.innerHTML = '<tr><td colspan="3" class="muted">Nenhum pedido deste cliente.</td></tr>';
@@ -159,6 +167,16 @@ async function removeItem(productId) {
   try {
     await api("cart", `/carts/${storedCart()}/items/${productId}`, { method: "DELETE" });
     await loadCart();
+  } catch (error) { toast(error.message); }
+}
+
+async function cancelOrder(order) {
+  const answer = prompt(cancelPrompt(order.id));
+  if (answer === null || answer.trim() === "") return;
+  try {
+    await api("orders", `/orders/${order.id}/cancel`, { method: "POST", body: { reason: answer.trim() } });
+    await loadOrders();
+    toast("Pedido cancelado.");
   } catch (error) { toast(error.message); }
 }
 
