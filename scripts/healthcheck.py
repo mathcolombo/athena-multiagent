@@ -7,7 +7,7 @@ import urllib.request
 
 CATALOG, CART, ORDERS = (f"http://localhost:{port}" for port in (8001, 8002, 8003))
 WEB = "http://localhost:8080"
-TIMEOUT_S = 30
+TIMEOUT_S = 90
 
 
 def call(method: str, url: str, body: dict | None = None) -> tuple[int, object]:

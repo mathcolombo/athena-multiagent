@@ -107,7 +107,19 @@ Repita com `--issue 4` (ORD-FEAT-01), `--issue 5` (ORD-BUG-01) e `--issue 6` (GR
 
 Durante a execução, o terminal mostra cada fase do supervisor, as mensagens e ferramentas de cada agente, os bloqueios de guarda-corpo, o custo por agente e as decisões nos gates. Use `--quiet` para ver só os gates. O registro completo continua no trace.
 
-No G5, revise o PR no GitHub e faça o merge antes de responder `a` no terminal. Se responder antes do merge, o supervisor espera o merge sem registrar uma nova decisão. Ao final, consolide os dados:
+No G5, revise o PR no GitHub e faça o merge antes de responder `a` no terminal. Se responder antes do merge, o supervisor espera o merge sem registrar uma nova decisão.
+
+Se o PR já foi mesclado, mas o deploy ou o G7 falharam por causa do ambiente (por exemplo, a homologação não subiu), retome só a etapa final, sem refazer refinamento e implementação:
+
+```bash
+.venv/bin/python -m orchestrator resume-deploy --run <execução> --operator "Nome (papel)"
+```
+
+O comando grava no mesmo trace (evento `deploy_resumed`) e mantém registrada a tentativa anterior. O relatório soma o tempo das etapas, e o relatório de deploy anterior é preservado como `deploy_report.tentativa-N.md`.
+
+A homologação não usa healthchecks de container, que dependem de `exec` e falham no Podman 6.2 rootless. Os serviços reconectam ao RabbitMQ por até 60 s, e a prontidão é confirmada por `scripts/healthcheck.py` via HTTP (até 90 s).
+
+Ao final, consolide os dados:
 
 ```bash
 .venv/bin/python -m orchestrator report

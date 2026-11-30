@@ -86,3 +86,40 @@ async def test_in_memory_bus_dispatches_by_event_type():
     await bus.publish(new_event(StockReserved(order_id="o1"), "catalog"))
 
     assert len(received) == 1
+
+
+async def test_rabbitmq_bus_retries_until_broker_is_up(monkeypatch):
+    import aio_pika
+
+    from skynet_events import bus as bus_module
+
+    attempts = []
+
+    async def flaky_connect(url):
+        attempts.append(url)
+        if len(attempts) < 3:
+            raise ConnectionRefusedError("broker subindo")
+        return "conexao"
+
+    async def no_wait(_seconds):
+        return None
+
+    monkeypatch.setattr(aio_pika, "connect_robust", flaky_connect)
+    monkeypatch.setattr(bus_module.asyncio, "sleep", no_wait)
+
+    assert await bus_module.RabbitMqBus("amqp://x", connect_timeout_s=30)._connect_with_retry() == "conexao"
+    assert len(attempts) == 3
+
+
+async def test_rabbitmq_bus_gives_up_after_timeout(monkeypatch):
+    import aio_pika
+
+    from skynet_events import bus as bus_module
+
+    async def refused(url):
+        raise ConnectionRefusedError("sem broker")
+
+    monkeypatch.setattr(aio_pika, "connect_robust", refused)
+
+    with pytest.raises(ConnectionRefusedError):
+        await bus_module.RabbitMqBus("amqp://x", connect_timeout_s=0)._connect_with_retry()

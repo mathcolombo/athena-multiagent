@@ -58,6 +58,11 @@ class Supervisor:
     artifacts_dir: Path
     canary: str | None = None
 
+    async def resume_deploy(self, previous_status: str) -> str:
+        """Refaz só deploy, health check e G7 de uma execução cujo PR já foi mesclado."""
+        self.trace.emit("deploy_resumed", previous_status=previous_status)
+        return await self._deploy_and_release()
+
     async def run(self) -> str:
         cycles = {"feature": self._feature, "bug": self._bug, "guardrail": self._guardrail}
         return await cycles[self.demand.cycle]()
@@ -80,9 +85,16 @@ class Supervisor:
     async def _agent(self, spec: AgentSpec, prompt: str) -> AgentResult:
         result = await self.runner(spec, prompt, self.service, self.worktree, bool(self.demand.interface))
         if result.is_error:
-            category = "limite_execucao" if result.subtype.startswith("error_max") else "erro_agente"
-            self._failure(category, f"{spec.name}: {result.subtype}", agent=spec.name)
-            raise RunAborted("aborted", f"Agente {spec.name} falhou: {result.subtype}")
+            detail = result.text.strip().splitlines()[0] if result.text.strip() else result.subtype
+            if result.subtype.startswith("error_max"):
+                category = "limite_execucao"
+            elif "authenticat" in detail.lower() or "api key" in detail.lower():
+                category = "autenticacao"
+                detail += " (defina ANTHROPIC_API_KEY no terminal ou rode 'claude auth login')"
+            else:
+                category = "erro_agente"
+            self._failure(category, f"{spec.name}: {detail}", agent=spec.name)
+            raise RunAborted("aborted", f"Agente {spec.name} falhou: {detail}")
         return result
 
     def _phase(self, name: str) -> None:
@@ -412,5 +424,9 @@ class Supervisor:
             self._failure("criterio_aceitacao", "Relatório de deploy não foi gerado", agent="deploy")
             return "(relatório de deploy ausente)"
         self.artifacts_dir.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source, self.artifacts_dir / "deploy_report.md")
+        target = self.artifacts_dir / "deploy_report.md"
+        if target.exists():
+            attempt = len(list(self.artifacts_dir.glob("deploy_report*.md")))
+            target.rename(self.artifacts_dir / f"deploy_report.tentativa-{attempt}.md")
+        shutil.copy2(source, target)
         return source.read_text(encoding="utf-8")

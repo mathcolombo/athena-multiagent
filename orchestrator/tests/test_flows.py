@@ -343,3 +343,25 @@ async def test_out_of_scope_file_blocks_commit(repo, tmp_path_factory):
     with pytest.raises(RunAborted):
         await supervisor.run()
     assert events(trace, "failure")[0]["category"] == "violacao_escopo"
+
+
+async def test_resume_deploy_runs_only_the_final_stage(repo, tmp_path_factory):
+    supervisor, runner, platform, trace = build(repo, tmp_path_factory)
+
+    assert await supervisor.resume_deploy("rolled_back") == "completed"
+    assert runner.calls == ["deploy"]
+    assert events(trace, "deploy_resumed")[0]["previous_status"] == "rolled_back"
+    assert [e["gate"] for e in events(trace, "gate_decision")] == ["G7"]
+    assert platform.tags == ["release/r1"]
+
+
+async def test_authentication_failure_is_explained(repo, tmp_path_factory):
+    class LoggedOut(FakeRunner):
+        async def __call__(self, spec, prompt, service, worktree, visual_changes=False):
+            return AgentResult(spec.name, "Failed to authenticate: login expired", True, "success", 0.0)
+
+    supervisor, _, _, trace = build(repo, tmp_path_factory, runner=LoggedOut(repo))
+
+    with pytest.raises(RunAborted, match="ANTHROPIC_API_KEY"):
+        await supervisor.run()
+    assert events(trace, "failure")[0]["category"] == "autenticacao"
