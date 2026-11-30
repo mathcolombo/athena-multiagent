@@ -48,3 +48,17 @@ def test_write_report_ignores_rehearsal_subdir(tmp_path):
 
     assert message.startswith("1 execuções")
     assert "ENSAIO" not in (tmp_path / "report.md").read_text()
+
+
+def test_resumed_run_sums_wall_time_and_keeps_last_status(tmp_path):
+    path = tmp_path / "r.jsonl"
+    write_trace(path, [
+        {**BASE, "event": "run_started"},
+        {**BASE, "event": "run_finished", "status": "rolled_back", "wall_s": 1800},
+        {**BASE, "event": "deploy_resumed", "previous_status": "rolled_back"},
+        {**BASE, "event": "run_finished", "status": "completed", "wall_s": 1800},
+    ])
+
+    summary = summarize(path)
+
+    assert (summary.status, summary.wall_h) == ("completed", 1.0)

@@ -65,7 +65,7 @@ def summarize(path: Path) -> RunSummary | None:
             summary.failures[event["category"]] += 1
         elif kind == "run_finished":
             summary.status = event["status"]
-            summary.wall_h = event["wall_s"] / 3600
+            summary.wall_h += event["wall_s"] / 3600
             summary.interventions += event["status"] == "interrupted"
     return summary
 

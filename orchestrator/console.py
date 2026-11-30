@@ -79,6 +79,8 @@ class ConsoleLog:
                 return f"   suíte de testes (tentativa {r['attempt']}): {ok + ' verde' if r['passed'] else fail + ' falhou'}"
             case "issue_commented":
                 return f"   {ok} decisão do {r['gate']} registrada na issue #{r['issue']}"
+            case "deploy_resumed":
+                return self.paint(f"↻ retomando deploy (execução anterior: {r['previous_status']})", "bold")
             case "pr_opened":
                 return f"   PR aberto: {r['url']}"
             case "ci_result":

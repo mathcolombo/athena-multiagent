@@ -1,3 +1,5 @@
+import asyncio
+import os
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Protocol
 
@@ -50,14 +52,29 @@ class RabbitMqBus:
     DEAD_LETTER_EXCHANGE = "skynet.events.dlx"
     DEAD_LETTER_QUEUE = "skynet.dead-letters"
 
-    def __init__(self, url: str) -> None:
+    def __init__(self, url: str, connect_timeout_s: float | None = None) -> None:
         self._url = url
+        if connect_timeout_s is None:
+            connect_timeout_s = float(os.environ.get("RABBITMQ_CONNECT_TIMEOUT", "60"))
+        self._connect_timeout_s = connect_timeout_s
         self._connection = None
         self._channel = None
         self._exchange = None
 
+    async def _connect_with_retry(self):
+        """O broker pode ainda estar subindo quando o serviço inicia; tenta de novo até o prazo."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._connect_timeout_s
+        while True:
+            try:
+                return await aio_pika.connect_robust(self._url)
+            except (ConnectionError, OSError, aio_pika.exceptions.AMQPConnectionError):
+                if loop.time() >= deadline:
+                    raise
+                await asyncio.sleep(2)
+
     async def connect(self) -> None:
-        self._connection = await aio_pika.connect_robust(self._url)
+        self._connection = await self._connect_with_retry()
         self._channel = await self._connection.channel()
         await self._channel.set_qos(prefetch_count=1)
         self._exchange = await self._channel.declare_exchange(

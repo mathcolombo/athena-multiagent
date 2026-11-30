@@ -34,12 +34,12 @@ def _single_label(labels: set[str], prefix: str, allowed: tuple[str, ...]) -> st
     return values[0]
 
 
-def demand_from_issue(issue: dict) -> Demand:
+def demand_from_issue(issue: dict, allow_closed: bool = False) -> Demand:
     """O rótulo `piloto` só pode ser aplicado por quem tem acesso de triagem, o que impede rodar issues de terceiros."""
     labels = {label["name"] for label in issue["labels"]}
     if PILOT_LABEL not in labels:
         raise InvalidIssue(f"a issue #{issue['number']} não tem o rótulo '{PILOT_LABEL}'")
-    if issue["state"] != "OPEN":
+    if issue["state"] != "OPEN" and not allow_closed:
         raise InvalidIssue(f"a issue #{issue['number']} está fechada")
 
     match = TITLE_WITH_ID.match(issue["title"])
@@ -63,6 +63,6 @@ def demand_from_issue(issue: dict) -> Demand:
     )
 
 
-def fetch_demand(number: int) -> Demand:
+def fetch_demand(number: int, allow_closed: bool = False) -> Demand:
     view = run(["gh", "issue", "view", str(number), "--json", "number,title,body,labels,state"], REPO_ROOT)
-    return demand_from_issue(json.loads(view.stdout))
+    return demand_from_issue(json.loads(view.stdout), allow_closed)
