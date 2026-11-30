@@ -24,6 +24,8 @@ def create_app(database_path: str, bus: EventBus) -> FastAPI:
     db = OrdersDb(database_path)
 
     async def on_cart_checked_out(event: EventEnvelope) -> None:
+        if not db.mark_processed(str(event.event_id)):
+            return
         cart = decode(event, CartCheckedOut)
         order_id = db.create_order(
             cart.cart_id,
