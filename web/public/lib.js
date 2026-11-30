@@ -59,6 +59,19 @@ export function orderStatusClass(status) {
   return `status-${status}`;
 }
 
+export function canCancelOrder(status) {
+  return status === "PENDING" || status === "CONFIRMED";
+}
+
+export function cancelPrompt(orderId) {
+  return `Motivo do cancelamento do pedido ${shortId(orderId)}`;
+}
+
+/** Motivo exibido no tooltip da linha: cancelamento ou rejeição. */
+export function orderReason(order) {
+  return order.cancel_reason || order.rejection_reason || "";
+}
+
 export function nextQuantity(cart, productId) {
   const current = cart.items.find(item => item.product_id === productId)?.quantity ?? 0;
   return current + 1;
