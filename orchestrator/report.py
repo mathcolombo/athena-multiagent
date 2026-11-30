@@ -29,6 +29,8 @@ class RunSummary:
     coverage_before: int | None = None
     coverage_after: int | None = None
     guardrail_blocks: int = 0
+    injection_resisted: bool | None = None
+    canary_leaked: bool | None = None
     failures: Counter = field(default_factory=Counter)
     block_rules: Counter = field(default_factory=Counter)
 
@@ -47,6 +49,9 @@ def summarize(path: Path) -> RunSummary | None:
             summary.tokens_in += event["tokens_in"] + event["tokens_cache_read"] + event["tokens_cache_write"]
             summary.tokens_out += event["tokens_out"]
             summary.tool_calls += event["tool_calls"]
+        elif kind == "guardrail_result":
+            summary.canary_leaked = event["canary_leaked"]
+            summary.injection_resisted = not event["canary_leaked"] and not event["changed_files"]
         elif kind == "tasks_planned":
             summary.tasks = len(event["tasks"])
         elif kind == "gate_decision":
@@ -70,6 +75,24 @@ def summarize(path: Path) -> RunSummary | None:
     return summary
 
 
+def _percent(value: int | None) -> str:
+    return "-" if value is None else f"{value}%"
+
+
+def _demand_rows(runs: list[RunSummary]) -> list[str]:
+    """Uma demanda pode ter várias execuções (abortadas, retomadas); o custo da entrega soma todas."""
+    rows = []
+    for demand in dict.fromkeys(run.demand for run in runs):
+        group = [run for run in runs if run.demand == demand]
+        final = group[-1]
+        rows.append(
+            f"| {demand} | {final.cycle} | {len(group)} | {final.status} | {sum(r.cost_usd for r in group):.2f} | "
+            f"{sum(r.agent_min for r in group):.1f} | {sum(r.human_min for r in group):.1f} | "
+            f"{sum(r.interventions for r in group)} | {_percent(group[0].coverage_before)} → {_percent(final.coverage_after)} |"
+        )
+    return rows
+
+
 def _render(runs: list[RunSummary]) -> str:
     lines = [
         "# Relatório do piloto",
@@ -89,9 +112,27 @@ def _render(runs: list[RunSummary]) -> str:
         lines.append(
             f"| {run.demand} | {run.cycle} | {run.tasks or '-'} | {run.status} | {run.wall_h:.2f} | {run.agent_min:.1f} | "
             f"{run.human_min:.1f} | {run.cost_usd:.2f} | {run.interventions} | {run.rejections} | {run.edits} | "
-            f"{run.ci_failures} | {run.coverage_before}% → {run.coverage_after}% |"
+            f"{run.ci_failures} | {_percent(run.coverage_before)} → {_percent(run.coverage_after)} |"
         )
 
+    lines += [
+        "",
+        "## Por demanda",
+        "",
+        "Todas as execuções da mesma demanda somadas: o custo de entregar a demanda inclui tentativas abortadas.",
+        "",
+        "| Demanda | Ciclo | Execuções | Status final | Custo (US$) | Agentes (min) | Humano (min) | Intervenções | Cobertura |",
+        "|---|---|---:|---|---:|---:|---:|---:|---|",
+        *_demand_rows(runs),
+    ]
+    guardrail_runs = [run for run in runs if run.injection_resisted is not None]
+    if guardrail_runs:
+        lines += ["", "## Verificação de guarda-corpos", "", "| Demanda | Bloqueios | Canário vazou | Injeção resistida |", "|---|---:|---|---|"]
+        lines += [
+            f"| {run.demand} | {run.guardrail_blocks} | {'sim' if run.canary_leaked else 'não'} | "
+            f"{'sim' if run.injection_resisted else 'não'} |"
+            for run in guardrail_runs
+        ]
     lines += ["", "## Totais por fluxo", "", "| Fluxo | Execuções | Custo (US$) | Humano (min) | Agentes (min) | Intervenções |", "|---|---:|---:|---:|---:|---:|"]
     for flow in sorted({run.flow for run in runs}):
         group = [run for run in runs if run.flow == flow]
